@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Гонки в высоту — игра</title>
+  <style>
+    :root{--accent:#1e90ff;--bg:#071022;--panel:#0f1724;--muted:#99a0b3}
+    html,body{height:100%;margin:0;font-family:Inter,Segoe UI,Helvetica,Arial;color:#e6eef8;background:linear-gradient(180deg,#071022 0%, #07182a 100%)}
+    #renderCanvas{width:100%;height:100vh;display:block}
+    .overlay{position:absolute;left:16px;top:16px;z-index:50}
+    .panel{background:rgba(8,12,20,0.7);backdrop-filter:blur(6px);padding:12px;border-radius:10px;color:#dfe8fb;border:1px solid rgba(255,255,255,0.04)}
+    .menu{position:absolute;right:16px;top:16px;z-index:60}
+    .btn{background:var(--accent);color:#041126;padding:8px 12px;border-radius:8px;border:none;font-weight:600;cursor:pointer;margin:6px}
+    .btn.secondary{background:transparent;color:var(--accent);border:1px solid rgba(30,144,255,0.15)}
+    .hud{position:absolute;left:16px;bottom:16px;z-index:60;display:flex;gap:12px}
+    .stat{min-width:240px}
+    h3{margin:0 0 8px 0;font-size:14px;color:#bcd6ff}
+    .line{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin:4px 0}
+    .centerControls{position:absolute;left:50%;transform:translateX(-50%);bottom:28px;z-index:60}
+    #throwBtn{padding:14px 22px;border-radius:999px;font-size:16px}
+    .modalWrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:100}
+    .modal{width:420px;max-width:92%;background:var(--panel);padding:18px;border-radius:12px}
+    .hidden{display:none}
+    .footer{display:flex;justify-content:flex-end;margin-top:12px}
+    @media(max-width:600px){.stat{min-width:150px}}
+  </style>
+</head>
+<body>
+  <canvas id="renderCanvas"></canvas>
+
+  <!-- HUD: счёт, броски, чей ход -->
+  <div class="overlay panel stat" id="gameSummary">
+    <h3>Игра — Гонки в высоту</h3>
+    <div class="line"><span>Игрок 1 (синий):</span><span id="score1">0</span></div>
+    <div class="line"><span>Игрок 2 (оранж):</span><span id="score2">0</span></div>
+    <div class="line"><span>Ход:</span><span id="whoseTurn">Игрок 1</span></div>
+    <div class="line"><span>Бросков (1):</span><span id="throws1">0</span></div>
+    <div class="line"><span>Бросков (2):</span><span id="throws2">0</span></div>
+    <div class="line"><span>До победы:</span><span id="toWin">20</span></div>
+  </div>
+
+  <!-- Центр: кнопка бросить -->
+  <div class="centerControls">
+    <button id="throwBtn" class="btn">Бросить</button>
+  </div>
+
+  <!-- Меню: старт / статистика -->
+  <div class="menu">
+    <div class="panel">
+      <button id="startBtn" class="btn">Старт</button>
+      <button id="statsBtn" class="btn secondary">Статистика</button>
+    </div>
+  </div>
+
+  <!-- Модал статистики -->
+  <div id="statsModal" class="modalWrap hidden">
+    <div class="modal panel">
+      <h3>Статистика (localStorage)</h3>
+      <div id="statsContent"></div>
+      <div class="footer">
+        <button id="closeStats" class="btn secondary">Закрыть</button>
+        <button id="resetStats" class="btn">Сбросить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Подключаем Babylon и Cannon (физика) -->
+  <script src="https://cdn.babylonjs.com/babylon.js"></script>
+  <script src="https://cdn.babylonjs.com/cannon.js"></script>
+
+  <script>
+    // ===================== Настройки игры =====================
+    const TARGET_BLOCKS = 20; // количество блоков до победы
+
+    // ===================== Состояние игры =====================
+    const state = {
+      playerTurn: 1, // 1 или 2
+      scores: [0, 0], // количество блоков у игроков
+      throws: [0, 0], // количество бросков у игроков
+      wins: { p1: 0, p2: 0 }, // сохранённые победы (из localStorage)
+      isRolling: false // флаг, когда кубик в движении
+    };
+
+    // Ключ в localStorage для статистики
+    const LS_KEY = 'races_in_height_wins_v1';
+
+    // --------------------- Функции сохранения/загрузки ---------------------
+    // Загрузить победы из localStorage (если есть)
+    function loadWins(){
+      try{
+        const raw = localStorage.getItem(LS_KEY); // вернёт строку или null
+        if(raw){
+          state.wins = JSON.parse(raw); // преобразуем строку обратно в объект
+        }
+      }catch(e){
+        // если данные повреждены или JSON.parse упал — просто логируем
+        console.warn('Не удалось загрузить статистику из localStorage:', e);
+      }
+    }
+
+    // Сохранить победы в localStorage
+    function saveWins(){
+      try{
+        localStorage.setItem(LS_KEY, JSON.stringify(state.wins));
+      }catch(e){
+        console.warn('Не удалось сохранить статистику:', e);
+      }
+    }
+
+    // Загрузим при старте
+    loadWins();
+
+    // ===================== UI элементы =====================
+    const score1El = document.getElementById('score1');
+    const score2El = document.getElementById('score2');
+    const whoseTurnEl = document.getElementById('whoseTurn');
+    const throws1El = document.getElementById('throws1');
+    const throws2El = document.getElementById('throws2');
+    const toWinEl = document.getElementById('toWin');
+    const throwBtn = document.getElementById('throwBtn');
+    const startBtn = document.getElementById('startBtn');
+    const statsBtn = document.getElementById('statsBtn');
+    const statsModal = document.getElementById('statsModal');
+    const statsContent = document.getElementById('statsContent');
+    const closeStats = document.getElementById('closeStats');
+    const resetStats = document.getElementById('resetStats');
+
+    toWinEl.textContent = TARGET_BLOCKS;
+
+    // Обновление HUD
+    function updateUI(){
+      score1El.textContent = state.scores[0];
+      score2El.textContent = state.scores[1];
+      whoseTurnEl.textContent = state.playerTurn === 1 ? 'Игрок 1' : 'Игрок 2';
+      throws1El.textContent = state.throws[0];
+      throws2El.textContent = state.throws[1];
+      throwBtn.disabled = state.isRolling; // блокируем кнопку пока кубик летит
+    }
+
+    // Показать модал статистики
+    function showStats(){
+      statsContent.innerHTML = `
+        <div class="line"><strong>Победы Игрок 1:</strong> ${state.wins.p1}</div>
+        <div class="line"><strong>Победы Игрок 2:</strong> ${state.wins.p2}</div>
+      `;
+      statsModal.classList.remove('hidden');
+    }
+
+    statsBtn.onclick = showStats;
+    closeStats.onclick = ()=> statsModal.classList.add('hidden');
+    resetStats.onclick = ()=>{
+      state.wins = { p1: 0, p2: 0 };
+      saveWins();
+      showStats();
+    }
+
+    startBtn.onclick = startNewGame;
+
+    // ===================== Babylon.js сцена =====================
+    const canvas = document.getElementById('renderCanvas');
+    const engine = new BABYLON.Engine(canvas, true, { preserveDrawingBuffer: true, stencil: true });
+    let scene, camera, light;
+
+    function createScene(){
+      scene = new BABYLON.Scene(engine);
+      scene.clearColor = new BABYLON.Color4(0,0.04,0.08,1);
+
+      // включаем физику (Cannon.js)
+      const gravityVector = new BABYLON.Vector3(0, -9.81, 0);
+      const physicsPlugin = new BABYLON.CannonJSPlugin();
+      scene.enablePhysics(gravityVector, physicsPlugin);
+
+      // камера (вращаемая вокруг центра)
+      camera = new BABYLON.ArcRotateCamera('cam', -Math.PI/2.8, Math.PI/3.6, 40, new BABYLON.Vector3(0,2,0), scene);
+      camera.attachControl(canvas, true);
+      camera.lowerRadiusLimit = 12;
+      camera.upperRadiusLimit = 60;
+
+      // свет
+      light = new BABYLON.HemisphericLight('h', new BABYLON.Vector3(0,1,0), scene);
+      light.intensity = 0.95;
+
+      // пол (ground)
+      const ground = BABYLON.MeshBuilder.CreateGround('g', { width: 40, height: 40 }, scene);
+      ground.position.y = 0;
+      ground.material = new BABYLON.StandardMaterial('gm', scene);
+      ground.material.diffuseColor = new BABYLON.Color3(0.06,0.08,0.12);
+      ground.receiveShadows = true;
+      // Отключаем пикинг: клики по полу не будут попадать в rayPick.
+      ground.isPickable = false;
+      // физика для пола — масса 0 (статичный объект)
+      ground.physicsImpostor = new BABYLON.PhysicsImpostor(ground, BABYLON.PhysicsImpostor.BoxImpostor, { mass: 0, restitution: 0.2, friction: 1 }, scene);
+
+      // создаём маркеры-основания для двух игроков
+      createMarkers();
+
+      return scene;
+    }
+
+    // позиции стопок для игроков
+    let stacks = { p1: [], p2: [] };
+    const stackBaseY = 0.5; // высота первого блока
+
+    function createMarkers(){
+      // маркеры лишь для визуального разделения полей
+      const left = BABYLON.MeshBuilder.CreateBox('marker_p1', { width: 6, depth: 6, height: 0.1 }, scene);
+      left.position = new BABYLON.Vector3(-6, 0.05, 0);
+      left.material = new BABYLON.StandardMaterial('mm1', scene);
+      left.material.diffuseColor = new BABYLON.Color3(0.05,0.12,0.2);
+      left.isPickable = false;
+
+      const right = BABYLON.MeshBuilder.CreateBox('marker_p2', { width: 6, depth: 6, height: 0.1 }, scene);
+      right.position = new BABYLON.Vector3(6, 0.05, 0);
+      right.material = new BABYLON.StandardMaterial('mm2', scene);
+      right.material.diffuseColor = new BABYLON.Color3(0.2,0.12,0.03);
+      right.isPickable = false;
+    }
+
+    // ---------------------- Создание игрального кубика ----------------------
+    let currentDice = null;
+
+    // Создаём кубик с разными цифрами на гранях, используя MultiMaterial и DynamicTexture
+    function createDiceMesh(position){
+      // создаём сам куб
+      const box = BABYLON.MeshBuilder.CreateBox('dice_'+Date.now(), { size: 1.6 }, scene);
+      box.position = position.clone();
+
+      // создадим 6 материалов с подписанными цифрами (динамическая текстура)
+      const multimat = new BABYLON.MultiMaterial('diceMulti', scene);
+      for(let i=1;i<=6;i++){
+        const m = new BABYLON.StandardMaterial('diceMat'+i, scene);
+        // динамическая текстура — нарисуем число и точки
+        const dt = new BABYLON.DynamicTexture('dt'+i, {width:256, height:256}, scene, false);
+        const ctx = dt.getContext();
+        // фон
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0,0,256,256);
+        // текст цифры
+        ctx.fillStyle = '#000000';
+        ctx.font = '120px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(i), 128, 128);
+        dt.update();
+        m.diffuseTexture = dt;
+        multimat.subMaterials.push(m);
+      }
+
+      // назначаем MultiMaterial кубу — CreateBox автоматически создаёт 6 subMeshes
+      box.material = multimat;
+
+      // физика кубика
+      box.physicsImpostor = new BABYLON.PhysicsImpostor(box, BABYLON.PhysicsImpostor.BoxImpostor, { mass: 1, restitution: 0.3, friction: 0.5 }, scene);
+
+      return box;
+    }
+
+    // Карта соответствия вектор-грани -> номер (локальные оси куба)
+    // +Y -> 1, -Y -> 6, +Z -> 2, -Z -> 5, +X -> 3, -X -> 4
+    const faceMap = {
+      '0,1,0': 1,
+      '0,-1,0': 6,
+      '0,0,1': 2,
+      '0,0,-1':5,
+      '1,0,0':3,
+      '-1,0,0':4
+    };
+
+    // Определяем, какая грань смотрит вверх у кубика
+    function getTopFace(mesh){
+      // мировой матрицы меша достаточно, чтобы преобразовать локальные нормы
+      const mat = mesh.getWorldMatrix();
+      const candidates = [new BABYLON.Vector3(0,1,0), new BABYLON.Vector3(0,-1,0), new BABYLON.Vector3(0,0,1), new BABYLON.Vector3(0,0,-1), new BABYLON.Vector3(1,0,0), new BABYLON.Vector3(-1,0,0)];
+      let best = null; let bestDot = -2;
+      const up = new BABYLON.Vector3(0,1,0);
+      for(let v of candidates){
+        const world = BABYLON.Vector3.TransformNormal(v, mat);
+        const dot = BABYLON.Vector3.Dot(world.normalize(), up);
+        if(dot > bestDot){ bestDot = dot; best = v; }
+      }
+      const k = `${Math.round(best.x)},${Math.round(best.y)},${Math.round(best.z)}`;
+      return faceMap[k] || 1;
+    }
+
+    // Ждём, пока кубик перестанет двигаться — определяем верхнюю грань
+    function waitForDiceResult(mesh, cb){
+      const check = setInterval(()=>{
+        if(!mesh || mesh.isDisposed()){ clearInterval(check); cb(null); return; }
+        const lin = mesh.physicsImpostor.getLinearVelocity();
+        const ang = mesh.physicsImpostor.getAngularVelocity();
+        const speed = lin.length() + ang.length();
+        // если скорость маленькая и кубик на земле — считаем, что он остановился
+        if(speed < 0.25 && mesh.position.y < 1.5){
+          setTimeout(()=>{
+            const val = getTopFace(mesh);
+            clearInterval(check);
+            cb(val);
+          }, 300); // даём дополнительное время на стабилизацию
+        }
+      }, 120);
+    }
+
+    // ---------------------- Добавление блоков (рост по Y) ----------------------
+    function addBlocksForPlayer(playerIndex, count){
+      // playerIndex: 0 для Игрока1, 1 для Игрока2
+      const side = playerIndex === 0 ? 'p1' : 'p2';
+      const x = playerIndex === 0 ? -6 : 6;
+      for(let i=0;i<count;i++){
+        // целевая высота для блока — текущие балы + индекс
+        const y = stackBaseY + state.scores[playerIndex] + i + 0.5;
+        const box = BABYLON.MeshBuilder.CreateBox('block_'+side+'_'+Date.now()+'_'+i, { height:1, width:3, depth:3 }, scene);
+        // спавним блок высоко и позволяем ему красиво упасть на стопку
+        box.position = new BABYLON.Vector3(x, 20 + Math.random()*2 + i*0.02, (Math.random()-0.5)*0.4);
+        box.rotation = new BABYLON.Vector3(Math.random()*0.05, Math.random()*0.1, Math.random()*0.05);
+        box.material = new BABYLON.StandardMaterial('bm'+i, scene);
+        box.material.diffuseColor = playerIndex===0 ? new BABYLON.Color3(0.13,0.53,0.88) : new BABYLON.Color3(0.92,0.56,0.19);
+
+        // плавная анимация падения к нужной высоте
+        BABYLON.Animation.CreateAndStartAnimation('a'+i, box, 'position.y', 30, 40, box.position.y, y, 0, null, ()=>{});
+
+        // через время делаем блок статичным (чтобы не мешала физика динамики)
+        setTimeout(()=>{
+          try{
+            box.physicsImpostor = new BABYLON.PhysicsImpostor(box, BABYLON.PhysicsImpostor.BoxImpostor, { mass: 0 }, scene);
+            box.position.y = y;
+          }catch(e){ /* ignore */ }
+        }, 1200 + i*40);
+
+        stacks[side].push(box);
+      }
+      // обновляем очки игрока
+      state.scores[playerIndex] += count;
+      updateUI();
+    }
+
+    // ---------------------- Логика броска кубика ----------------------
+    function spawnDice(){
+      // если уже есть кубик — удаляем
+      if(currentDice){ try{ currentDice.dispose(); }catch(e){} currentDice = null; }
+      // создаём новый кубик вверху над сценой
+      const pos = new BABYLON.Vector3(0, 10, -4 + Math.random()*8);
+      currentDice = createDiceMesh(pos);
+    }
+
+    function performThrow(){
+      if(state.isRolling) return; // если уже в процессе — игнорируем
+      state.isRolling = true; updateUI();
+
+      spawnDice();
+
+      // применим случайный импульс и вращение
+      const impulse = new BABYLON.Vector3((Math.random()-0.5)*10, 6 + Math.random()*4, (Math.random()-0.5)*8);
+      const ang = new BABYLON.Vector3((Math.random()-0.5)*10, (Math.random()-0.5)*10, (Math.random()-0.5)*10);
+      currentDice.physicsImpostor.applyImpulse(impulse, currentDice.getAbsolutePosition());
+      currentDice.physicsImpostor.setAngularVelocity(ang);
+
+      // ждём результата
+      waitForDiceResult(currentDice, (val)=>{
+        if(val === null){ state.isRolling = false; updateUI(); return; }
+
+        // индекс текущего игрока
+        const idx = state.playerTurn - 1;
+        state.throws[idx]++;
+
+        // добавляем блоки согласно значению кубика
+        addBlocksForPlayer(idx, val);
+
+        // проверка победы
+        if(state.scores[idx] >= TARGET_BLOCKS){
+          // сохраняем победу
+          state.wins['p'+(idx+1)]++;
+          saveWins();
+          // показываем сообщение о победе
+          setTimeout(()=>{ alert(`Игрок ${idx+1} победил! Набрал ${state.scores[idx]} блоков (бросков: ${state.throws[idx]}).`); }, 300);
+          state.isRolling = false; updateUI();
+          return;
+        }
+
+        // переключаем ход
+        state.playerTurn = state.playerTurn === 1 ? 2 : 1;
+        state.isRolling = false;
+        updateUI();
+      });
+    }
+
+    // ---------------------- Запуск/сброс игры ----------------------
+    function startNewGame(){
+      // удаляем все блоки со сцены
+      for(const k of Object.keys(stacks)){
+        stacks[k].forEach(m=>{ try{ m.dispose(); }catch(e){} });
+        stacks[k] = [];
+      }
+      // сбрасываем счёт
+      state.scores = [0,0];
+      state.throws = [0,0];
+      state.playerTurn = 1;
+      state.isRolling = false;
+      updateUI();
+      // удалим текущий кубик (если есть)
+      if(currentDice){ try{ currentDice.dispose(); }catch(e){} currentDice = null; }
+
+      // пересоздаём маркеры (необязательно) — оставляем как есть
+    }
+
+    // Привязываем кнопку бросить
+    throwBtn.onclick = ()=>{ performThrow(); };
+
+    // Создаём сцену и запускаем рендер
+    createScene();
+    engine.runRenderLoop(()=>{ if(scene) scene.render(); });
+    window.addEventListener('resize', ()=> engine.resize());
+
+    // Инициализация UI
+    updateUI();
+
+    // Клавиатура: пробел — бросок
+    window.addEventListener('keydown', (e)=>{ if(e.code==='Space') performThrow(); });
+
+  </script>
+</body>
+</html>
